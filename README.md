@@ -4,7 +4,7 @@
  
 <h1 align="center">TomatoBar</h1>
 <p align="center">
-<img src="https://img.shields.io/github/actions/workflow/status/ivoronin/TomatoBar/main.yml?branch=main"/> <img src="https://img.shields.io/github/downloads/ivoronin/TomatoBar/total"/> <img src="https://img.shields.io/github/v/release/ivoronin/TomatoBar?display_name=tag"/> <img src="https://img.shields.io/homebrew/cask/v/tomatobar"/>
+<img src="https://img.shields.io/github/actions/workflow/status/shenziggy0/TomatoBar/main.yml?branch=main"/> <img src="https://img.shields.io/github/v/release/shenziggy0/TomatoBar?display_name=tag"/> <img src="https://img.shields.io/github/v/release/ivoronin/TomatoBar?display_name=tag&label=upstream"/>
 </p>
 
 <img
@@ -22,15 +22,21 @@ work and rest intervals, optional sounds, discreet actionable notifications, glo
 
 TomatoBar is fully sandboxed with no entitlements.
 
-Download the latest release <a href="https://github.com/ivoronin/TomatoBar/releases/latest/">here</a> or install using Homebrew:
+## This fork
+Modified fork of [ivoronin/TomatoBar](https://github.com/ivoronin/TomatoBar) (MIT, © Ilya Voronin). Pomodoro mode is unchanged. This fork adds:
+
+- **Count up.** The segmented control at the top of the popover switches between Pomodoro and a stopwatch. In count-up mode, Start runs from 0:00 until you stop it. Switching modes stops the session that is running.
+- **Today's study.** Work intervals (including ones you stop early) and count-up sessions are added to a local-day total. Short and long breaks are not. The total is stored in UserDefaults under `dailyStudySeconds`, keyed by `yyyy-MM-dd`, so quitting the app does not clear it, and it resets when the local day changes. A session that crosses midnight is split across the two days. The popover always shows the total. Settings → Menu bar chooses whether the menu bar shows the current timer, today's total, or nothing.
+
+Download this fork's latest release <a href="https://github.com/shenziggy0/TomatoBar/releases/latest/">here</a>. Pushing a tag that matches `v*.*` (for example `v3.7.0-zh`) builds a GitHub Release and attaches `TomatoBar-<tag>.zip` and `TomatoBar-<tag>.dmg`. The app is signed ad-hoc, without a paid Apple Developer account. If macOS blocks it after download:
+
 ```
-brew install --cask tomatobar
+xattr -dr com.apple.quarantine /path/to/TomatoBar.app
 ```
 
-If the app doesn't start, install using the `--no-quarantine` flag:
-```
-brew install --cask --no-quarantine tomatobar
-```
+本仓库是 [ivoronin/TomatoBar](https://github.com/ivoronin/TomatoBar) 的修改版。弹窗顶部可在「番茄钟」和「正计时」之间切换。正计时从 0:00 向上计时，直到手动停止。菜单栏可以显示当前计时或「今日」学习时长（只计入番茄钟的工作时段和正计时，休息不计入）。时长按本地日期保存在 UserDefaults，退出重开不会丢失，过了零点自动从零开始；跨过午夜的计时会按两天拆开。发布标签形如 `v3.7.0-zh`。若下载后系统提示已损坏，先去掉隔离属性再打开：`xattr -dr com.apple.quarantine /path/to/TomatoBar.app`。
+
+`brew install --cask tomatobar` installs the upstream app, not this fork.
 
 ## Integration with other tools
 ### Event log
