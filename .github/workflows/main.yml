@@ -3,66 +3,175 @@ name: main
 on:
   push:
     branches:
-      - '*'
+      - '**'
     tags:
-      - 'v*'
+      - 'v*.*'
+  pull_request:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: macos-15
 
     steps:
-      - name: Delete old prerelease
-        if: github.ref_type == 'branch'
-        uses: dev-drprasad/delete-tag-and-release@v1.1
-        with:
-          delete_release: true
-          tag_name: prerelease
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Set version for tag
-        if: github.ref_type == 'tag'
-        run: echo "version=$(git describe --tags --match 'v*')" >> $GITHUB_ENV
-
-      - name: Set version for branch
-        if: github.ref_type == 'branch'
-        run: echo "version=$(git describe --tags)" >> $GITHUB_ENV
-
-      - name: Import signing certificate
-        uses: apple-actions/import-codesign-certs@v3
-        with:
-          p12-file-base64: ${{ secrets.CODESIGN_CERT_BASE64 }}
-          p12-password: ${{ secrets.CODESIGN_CERT_PASSWORD }}
-
-      - name: Trust signing certificate
+      - name: Test study ledger
         run: |
-          echo "${{ secrets.CODESIGN_CERT_PEM_BASE64 }}" | base64 -d > /tmp/ci-cert.pem
-          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain /tmp/ci-cert.pem
-          rm /tmp/ci-cert.pem
+          xcrun swiftc -o "$RUNNER_TEMP/study-ledger-tests" \
+            TomatoBar/StudyLog.swift Tests/StudyLedgerTests.swift
+          "$RUNNER_TEMP/study-ledger-tests"
 
       - name: Build
         run: |
-          BUILT_PRODUCTS_DIR=$(xcodebuild -project TomatoBar.xcodeproj -scheme TomatoBar -configuration Release -showBuildSettings | awk '/^ *BUILT_PRODUCTS_DIR = / {print $3}')
-          xcodebuild build -project TomatoBar.xcodeproj -scheme TomatoBar -configuration Release MARKETING_VERSION=${{github.ref_name}} CODE_SIGN_IDENTITY="CI Code Signing" CODE_SIGN_STYLE=Manual ONLY_ACTIVE_ARCH=NO
-          cp -r "$BUILT_PRODUCTS_DIR/TomatoBar.app" .
-          zip -r "TomatoBar-${{env.version}}.zip" "TomatoBar.app"
+          set -euo pipefail
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME}"
+            MARKETING_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="ci-${GITHUB_SHA::7}"
+            MARKETING_VERSION=""
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+          if [ -z "$MARKETING_VERSION" ]; then
+            MARKETING_VERSION="3.0"
+          fi
+
+          build_app() {
+            local identity="$1"
+            rm -rf build
+            xcodebuild build \
+              -project TomatoBar.xcodeproj \
+              -scheme TomatoBar \
+              -configuration Release \
+              -destination 'platform=macOS' \
+              -derivedDataPath build \
+              CODE_SIGN_IDENTITY="$identity" \
+              CODE_SIGN_STYLE=Manual \
+              DEVELOPMENT_TEAM="" \
+              ENABLE_USER_SCRIPT_SANDBOXING=NO \
+              ONLY_ACTIVE_ARCH=NO \
+              MARKETING_VERSION="$MARKETING_VERSION"
+          }
+
+          # Ad-hoc sign (no paid Apple Developer account). If the login-item
+          # helper rejects identity "-", retry with a throwaway local certificate.
+          set +e
+          build_app "-" 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            if grep -E -q '\.swift:[0-9]+:[0-9]+: error:' "$RUNNER_TEMP/xcodebuild.log"; then
+              echo "Swift compile failed"
+              exit "$status"
+            fi
+            echo "Ad-hoc identity failed; creating an ephemeral code-signing certificate"
+            PASSWORD="$(openssl rand -base64 24)"
+            KEYCHAIN="$RUNNER_TEMP/tomatobar-ci.keychain-db"
+            security create-keychain -p "$PASSWORD" "$KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN"
+            security unlock-keychain -p "$PASSWORD" "$KEYCHAIN"
+            security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+            printf '%s\n' \
+              '[ req ]' \
+              'default_bits = 2048' \
+              'distinguished_name = dn' \
+              'prompt = no' \
+              'x509_extensions = codesign_ext' \
+              '[ dn ]' \
+              'CN = TomatoBar CI' \
+              '[ codesign_ext ]' \
+              'keyUsage = critical, digitalSignature' \
+              'extendedKeyUsage = critical, codeSigning' \
+              > "$RUNNER_TEMP/codesign.cnf"
+            openssl req -x509 -new -nodes -newkey rsa:2048 \
+              -keyout "$RUNNER_TEMP/key.pem" \
+              -out "$RUNNER_TEMP/cert.pem" \
+              -days 2 \
+              -config "$RUNNER_TEMP/codesign.cnf" \
+              -extensions codesign_ext
+            openssl pkcs12 -export \
+              -inkey "$RUNNER_TEMP/key.pem" \
+              -in "$RUNNER_TEMP/cert.pem" \
+              -out "$RUNNER_TEMP/cert.p12" \
+              -password pass:"$PASSWORD"
+            security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PASSWORD" "$KEYCHAIN"
+            sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$RUNNER_TEMP/cert.pem"
+            build_app "TomatoBar CI"
+          fi
+
+          APP="build/Build/Products/Release/TomatoBar.app"
+          if [ ! -d "$APP" ]; then
+            echo "TomatoBar.app was not produced at the expected path"
+            find build/Build/Products -name '*.app' -type d || true
+            exit 1
+          fi
+          rm -rf package
+          mkdir package
+          ditto "$APP" package/TomatoBar.app
+          helper="package/TomatoBar.app/Contents/Library/LoginItems/LaunchAtLoginHelper.app"
+          if [ -d "$helper" ] && ! codesign --verify --strict "$helper"; then
+            echo "Re-signing LaunchAtLoginHelper ad-hoc"
+            codesign --force --sign - --options runtime "$helper"
+            codesign --force --sign - --options runtime \
+              --entitlements TomatoBar/TomatoBar.entitlements \
+              package/TomatoBar.app
+          fi
+          codesign --verify --deep --strict --verbose=2 package/TomatoBar.app
+          (
+            cd package
+            zip -ry "../TomatoBar-${VERSION}.zip" TomatoBar.app
+            dmg="../TomatoBar-${VERSION}.dmg"
+            for attempt in 1 2 3; do
+              if hdiutil create \
+                -volname "TomatoBar" \
+                -srcfolder TomatoBar.app \
+                -ov \
+                -format UDZO \
+                "$dmg"; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                exit 1
+              fi
+              sleep 5
+            done
+          )
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TomatoBar-${{ env.VERSION }}
+          path: |
+            TomatoBar-*.zip
+            TomatoBar-*.dmg
 
       - name: Release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          files: TomatoBar-${{env.version}}.zip
+          files: |
+            TomatoBar-${{ env.VERSION }}.zip
+            TomatoBar-${{ env.VERSION }}.dmg
+          body: |
+            Modified fork of [ivoronin/TomatoBar](https://github.com/ivoronin/TomatoBar) with a count-up timer and today's study total.
 
-      - name: Prerelease
-        if: github.ref_type == 'branch'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: prerelease
-          prerelease: true
-          files: TomatoBar-${{env.version}}.zip
+            The build is ad-hoc signed, or signed with a certificate created in CI. No paid Apple Developer account is required.
+
+            If macOS says the app is damaged or from an unidentified developer, clear the download quarantine and open it once:
+
+            ```
+            xattr -dr com.apple.quarantine /path/to/TomatoBar.app
+            ```
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

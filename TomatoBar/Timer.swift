@@ -4,11 +4,12 @@ import SwiftUI
 
 class TBTimer: ObservableObject {
     @AppStorage("stopAfterBreak") var stopAfterBreak = false
-    @AppStorage("showTimerInMenuBar") var showTimerInMenuBar = true
     @AppStorage("workIntervalLength") var workIntervalLength = 25
     @AppStorage("shortRestIntervalLength") var shortRestIntervalLength = 5
     @AppStorage("longRestIntervalLength") var longRestIntervalLength = 15
     @AppStorage("workIntervalsInSet") var workIntervalsInSet = 4
+    @AppStorage("timerMode") var timerMode: TBTimerMode = .pomodoro
+    @AppStorage("menuBarContent") var menuBarContent: TBMenuBarContent = .timer
     // This preference is "hidden"
     @AppStorage("overrunTimeLimit") var overrunTimeLimit = -60.0
 
@@ -16,9 +17,14 @@ class TBTimer: ObservableObject {
     public let player = TBPlayer()
     private var consecutiveWorkIntervals: Int = 0
     private var notificationCenter = TBNotificationCenter()
-    private var finishTime: Date!
+    private var finishTime: Date?
+    private var countUpStart: Date?
+    private var studyAnchor: Date?
+    private var studyCap: Date?
+    private let studyLedger = TBStudyLedger(defaults: .standard, calendar: .current)
     private var timerFormatter = DateComponentsFormatter()
     @Published var timeLeftString: String = ""
+    @Published var todayStudySeconds: TimeInterval = 0
     @Published var timer: DispatchSourceTimer?
 
     init() {
@@ -42,9 +48,19 @@ class TBTimer: ObservableObject {
          *   +--------------------------------+
          *      timerFired (stopAfterBreak)
          *
+         * Count-up mode uses the same start/stop event and never enters
+         * work or rest: idle -> countUp -> idle.
          */
+        migrateMenuBarContentIfNeeded()
+
+        stateMachine.addRoutes(event: .startStop, transitions: [.idle => .work]) { _ in
+            self.timerMode == .pomodoro
+        }
+        stateMachine.addRoutes(event: .startStop, transitions: [.idle => .countUp]) { _ in
+            self.timerMode == .countUp
+        }
         stateMachine.addRoutes(event: .startStop, transitions: [
-            .idle => .work, .work => .idle, .rest => .idle,
+            .work => .idle, .rest => .idle, .countUp => .idle,
         ])
         stateMachine.addRoutes(event: .timerFired, transitions: [.work => .rest])
         stateMachine.addRoutes(event: .timerFired, transitions: [.rest => .idle]) { _ in
@@ -62,6 +78,8 @@ class TBTimer: ObservableObject {
         stateMachine.addAnyHandler(.any => .work, handler: onWorkStart)
         stateMachine.addAnyHandler(.work => .rest, order: 0, handler: onWorkFinish)
         stateMachine.addAnyHandler(.work => .any, order: 1, handler: onWorkEnd)
+        stateMachine.addAnyHandler(.any => .countUp, handler: onCountUpStart)
+        stateMachine.addAnyHandler(.countUp => .any, order: 1, handler: onCountUpEnd)
         stateMachine.addAnyHandler(.any => .rest, handler: onRestStart)
         stateMachine.addAnyHandler(.rest => .work, handler: onRestFinish)
         stateMachine.addAnyHandler(.any => .idle, handler: onIdleStart)
@@ -83,6 +101,16 @@ class TBTimer: ObservableObject {
                             andSelector: #selector(handleGetURLEvent(_:withReplyEvent:)),
                             forEventClass: AEEventClass(kInternetEventClass),
                             andEventID: AEEventID(kAEGetURL))
+
+        reloadTodayTotal()
+        refreshMenuBarTitle()
+        scheduleDayChangeRefresh()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onWillTerminate),
+            name: NSApplication.willTerminateNotification,
+            object: nil
+        )
     }
 
     @objc func handleGetURLEvent(_ event: NSAppleEventDescriptor,
@@ -119,35 +147,105 @@ class TBTimer: ObservableObject {
         stateMachine <-! .skipRest
     }
 
+    /// Stops a running session first so its study time is recorded, then switches mode.
+    func setTimerMode(_ mode: TBTimerMode) {
+        guard mode != timerMode else {
+            return
+        }
+        if stateMachine.state != .idle {
+            startStop()
+        }
+        timerMode = mode
+    }
+
     func updateTimeLeft() {
-        timeLeftString = timerFormatter.string(from: Date(), to: finishTime)!
-        if timer != nil, showTimerInMenuBar {
-            TBStatusItem.shared.setTitle(title: timeLeftString)
-        } else {
-            TBStatusItem.shared.setTitle(title: nil)
+        refreshTimeString()
+        if stateMachine.state == .work || stateMachine.state == .countUp {
+            accrueStudy(until: Date())
+        }
+        refreshMenuBarTitle()
+    }
+
+    func reloadTodayTotal() {
+        todayStudySeconds = studyLedger.seconds(on: Date())
+    }
+
+    private func refreshTimeString() {
+        if stateMachine.state == .countUp, let countUpStart {
+            timeLeftString = TBDurationFormat.string(from: Date().timeIntervalSince(countUpStart))
+        } else if let finishTime {
+            timeLeftString = timerFormatter.string(from: Date(), to: finishTime) ?? "00:00"
         }
     }
 
-    private func startTimer(seconds: Int) {
-        finishTime = Date().addingTimeInterval(TimeInterval(seconds))
+    private func refreshMenuBarTitle() {
+        switch menuBarContent {
+        case .today:
+            let format = NSLocalizedString(
+                "TBStatusItem.todayTotal.format",
+                comment: "Menu bar today's total, argument is the duration"
+            )
+            let duration = TBDurationFormat.string(from: todayStudySeconds)
+            TBStatusItem.shared.setTitle(title: String(format: format, duration))
+        case .hidden:
+            TBStatusItem.shared.setTitle(title: nil)
+        case .timer:
+            if timer != nil {
+                TBStatusItem.shared.setTitle(title: timeLeftString)
+            } else {
+                TBStatusItem.shared.setTitle(title: nil)
+            }
+        }
+    }
 
+    private func startDispatchTimer() {
+        timer?.cancel()
         let queue = DispatchQueue(label: "Timer")
-        timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
-        timer!.schedule(deadline: .now(), repeating: .seconds(1), leeway: .never)
-        timer!.setEventHandler(handler: onTimerTick)
-        timer!.setCancelHandler(handler: onTimerCancel)
-        timer!.resume()
+        let source = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+        timer = source
+        source.schedule(deadline: .now(), repeating: .seconds(1), leeway: .never)
+        source.setEventHandler(handler: onTimerTick)
+        source.setCancelHandler(handler: onTimerCancel)
+        source.resume()
+    }
+
+    private func startTimer(seconds: Int) {
+        let start = Date()
+        finishTime = start.addingTimeInterval(TimeInterval(seconds))
+        countUpStart = nil
+        if stateMachine.state == .work {
+            beginStudy(at: start, cappedAt: finishTime)
+        }
+        startDispatchTimer()
+    }
+
+    private func startCountUpTimer() {
+        let start = Date()
+        countUpStart = start
+        timeLeftString = TBDurationFormat.string(from: 0)
+        beginStudy(at: start, cappedAt: nil)
+        startDispatchTimer()
     }
 
     private func stopTimer() {
-        timer!.cancel()
+        timer?.cancel()
         timer = nil
     }
 
     private func onTimerTick() {
         /* Cannot publish updates from background thread */
         DispatchQueue.main.async { [self] in
+            let state = stateMachine.state
+            guard state == .work || state == .rest || state == .countUp else {
+                return
+            }
             updateTimeLeft()
+            if state == .countUp {
+                return
+            }
+            guard let finishTime else {
+                return
+            }
             let timeLeft = finishTime.timeIntervalSince(Date())
             if timeLeft <= 0 {
                 /*
@@ -188,6 +286,19 @@ class TBTimer: ObservableObject {
     }
 
     private func onWorkEnd(context _: TBStateMachine.Context) {
+        endStudy()
+        player.stopTicking()
+    }
+
+    private func onCountUpStart(context _: TBStateMachine.Context) {
+        TBStatusItem.shared.setIcon(name: .work)
+        player.playWindup()
+        player.startTicking()
+        startCountUpTimer()
+    }
+
+    private func onCountUpEnd(context _: TBStateMachine.Context) {
+        endStudy()
         player.stopTicking()
     }
 
@@ -225,5 +336,63 @@ class TBTimer: ObservableObject {
         stopTimer()
         TBStatusItem.shared.setIcon(name: .idle)
         consecutiveWorkIntervals = 0
+        refreshMenuBarTitle()
+    }
+
+    private func beginStudy(at start: Date, cappedAt cap: Date?) {
+        studyAnchor = start
+        studyCap = cap
+    }
+
+    private func accrueStudy(until now: Date) {
+        guard let anchor = studyAnchor,
+              let end = TBStudyClock.accrueEnd(anchor: anchor, now: now, cap: studyCap) else {
+            return
+        }
+        studyLedger.add(from: anchor, to: end)
+        studyAnchor = end
+        reloadTodayTotal()
+    }
+
+    private func endStudy() {
+        accrueStudy(until: Date())
+        studyAnchor = nil
+        studyCap = nil
+    }
+
+    @objc private func onWillTerminate() {
+        endStudy()
+    }
+
+    private func handleDayChange() {
+        reloadTodayTotal()
+        refreshMenuBarTitle()
+        scheduleDayChangeRefresh()
+    }
+
+    private func scheduleDayChangeRefresh() {
+        let calendar = Calendar.current
+        guard let nextMidnight = calendar.nextDate(
+            after: Date(),
+            matching: DateComponents(hour: 0, minute: 0, second: 0),
+            matchingPolicy: .nextTime
+        ) else {
+            return
+        }
+        let fireDate = nextMidnight.addingTimeInterval(1)
+        let dayTimer = Timer(fire: fireDate, interval: 0, repeats: false) { [weak self] _ in
+            self?.handleDayChange()
+        }
+        RunLoop.main.add(dayTimer, forMode: .common)
+    }
+
+    /// `showTimerInMenuBar` was the previous on/off switch. Keep that choice.
+    private func migrateMenuBarContentIfNeeded() {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: "menuBarContent") == nil,
+              defaults.object(forKey: "showTimerInMenuBar") != nil else {
+            return
+        }
+        menuBarContent = defaults.bool(forKey: "showTimerInMenuBar") ? .timer : .hidden
     }
 }

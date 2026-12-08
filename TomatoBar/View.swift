@@ -70,14 +70,31 @@ private struct SettingsView: View {
                                        comment: "Stop after break label"))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.toggleStyle(.switch)
-            Toggle(isOn: $timer.showTimerInMenuBar) {
-                Text(NSLocalizedString("SettingsView.showTimerInMenuBar.label",
-                                       comment: "Show timer in menu bar label"))
+            HStack {
+                Text(NSLocalizedString("SettingsView.menuBarContent.label",
+                                       comment: "Menu bar content label"))
                     .frame(maxWidth: .infinity, alignment: .leading)
-            }.toggleStyle(.switch)
-                .onChange(of: timer.showTimerInMenuBar) { _ in
-                    timer.updateTimeLeft()
+                Picker("", selection: Binding(
+                    get: { timer.menuBarContent },
+                    set: { newValue in
+                        timer.menuBarContent = newValue
+                        timer.updateTimeLeft()
+                    }
+                )) {
+                    Text(NSLocalizedString("SettingsView.menuBarContent.timer",
+                                           comment: "Menu bar shows the current timer"))
+                        .tag(TBMenuBarContent.timer)
+                    Text(NSLocalizedString("SettingsView.menuBarContent.today",
+                                           comment: "Menu bar shows today's study total"))
+                        .tag(TBMenuBarContent.today)
+                    Text(NSLocalizedString("SettingsView.menuBarContent.hidden",
+                                           comment: "Menu bar shows no text"))
+                        .tag(TBMenuBarContent.hidden)
                 }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+            }
             Toggle(isOn: $launchAtLogin.isEnabled) {
                 Text(NSLocalizedString("SettingsView.launchAtLogin.label",
                                        comment: "Launch at login label"))
@@ -137,8 +154,38 @@ struct TBPopoverView: View {
     private var startLabel = NSLocalizedString("TBPopoverView.start.label", comment: "Start label")
     private var stopLabel = NSLocalizedString("TBPopoverView.stop.label", comment: "Stop label")
 
+    private var timerModeBinding: Binding<TBTimerMode> {
+        Binding(
+            get: { timer.timerMode },
+            set: { timer.setTimerMode($0) }
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            Picker("", selection: timerModeBinding) {
+                Text(NSLocalizedString("TBPopoverView.mode.pomodoro",
+                                       comment: "Pomodoro mode"))
+                    .tag(TBTimerMode.pomodoro)
+                Text(NSLocalizedString("TBPopoverView.mode.countUp",
+                                       comment: "Count-up mode"))
+                    .tag(TBTimerMode.countUp)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .help(NSLocalizedString("TBPopoverView.mode.help",
+                                    comment: "Timer mode hint"))
+
+            HStack {
+                Text(NSLocalizedString("TBPopoverView.todayTotal.label",
+                                       comment: "Today's study label"))
+                Spacer()
+                Text(TBDurationFormat.string(from: timer.todayStudySeconds))
+                    .font(.system(.body).monospacedDigit())
+            }
+            .help(NSLocalizedString("TBPopoverView.todayTotal.help",
+                                    comment: "Today's study hint"))
+
             Button {
                 timer.startStop()
                 TBStatusItem.shared.closePopover(nil)
@@ -225,6 +272,10 @@ struct TBPopoverView: View {
             /* Use values from GeometryReader */
 //            .frame(width: 240, height: 276)
             .padding(12)
+            .onAppear {
+                timer.reloadTodayTotal()
+                timer.updateTimeLeft()
+            }
     }
 }
 

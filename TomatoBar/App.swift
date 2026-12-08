@@ -31,20 +31,24 @@ class TBStatusItem: NSObject, NSApplicationDelegate {
     static var shared: TBStatusItem!
 
     func applicationDidFinishLaunching(_: Notification) {
+        statusBarItem = NSStatusBar.system.statusItem(
+            withLength: NSStatusItem.variableLength
+        )
+        statusBarItem?.button?.imagePosition = .imageLeft
+
         let view = TBPopoverView()
 
         popover.behavior = .transient
         popover.contentViewController = NSViewController()
         popover.contentViewController?.view = NSHostingView(rootView: view)
-        if let contentViewController = popover.contentViewController {
-            popover.contentSize.height = contentViewController.view.intrinsicContentSize.height
-            popover.contentSize.width = 240
+        if let host = popover.contentViewController?.view {
+            host.layoutSubtreeIfNeeded()
+            let intrinsic = host.intrinsicContentSize.height
+            // Mode picker and today's total sit above the original controls (~276pt).
+            let height = intrinsic >= 320 ? intrinsic : 360
+            popover.contentSize = NSSize(width: 240, height: height)
         }
 
-        statusBarItem = NSStatusBar.system.statusItem(
-            withLength: NSStatusItem.variableLength
-        )
-        statusBarItem?.button?.imagePosition = .imageLeft
         setIcon(name: .idle)
         statusBarItem?.button?.action = #selector(TBStatusItem.togglePopover(_:))
     }

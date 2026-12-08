@@ -7,5 +7,16 @@ enum TBStateMachineEvents: EventType {
 }
 
 enum TBStateMachineStates: StateType {
-    case idle, work, rest
+    case idle, work, rest, countUp
+}
+
+enum TBTimerMode: String {
+    case pomodoro
+    case countUp
+}
+
+enum TBMenuBarContent: String {
+    case timer
+    case today
+    case hidden
 }
