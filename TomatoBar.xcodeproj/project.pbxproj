@@ -191,7 +191,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "if [ -z \"${EXPANDED_CODE_SIGN_IDENTITY_NAME}\" ]; then\n  export EXPANDED_CODE_SIGN_IDENTITY_NAME=\"-\"\nfi\n\"${BUILT_PRODUCTS_DIR}/LaunchAtLogin_LaunchAtLogin.bundle/Contents/Resources/copy-helper-swiftpm.sh\"\n";
+			shellScript = "if [ -z \"${EXPANDED_CODE_SIGN_IDENTITY_NAME}\" ] || [ \"${EXPANDED_CODE_SIGN_IDENTITY_NAME}\" = \"Sign to Run Locally\" ] || [ \"${EXPANDED_CODE_SIGN_IDENTITY}\" = \"-\" ]; then\n  export EXPANDED_CODE_SIGN_IDENTITY_NAME=\"-\"\nfi\nentitlements=\"${BUILT_PRODUCTS_DIR}/LaunchAtLogin_LaunchAtLogin.bundle/Contents/Resources/LaunchAtLogin.entitlements\"\nif [ -f \"$entitlements\" ]; then\n  cp \"$entitlements\" \"${TMPDIR}/LaunchAtLogin.entitlements\"\nfi\n\"${BUILT_PRODUCTS_DIR}/LaunchAtLogin_LaunchAtLogin.bundle/Contents/Resources/copy-helper-swiftpm.sh\"\nhelper=\"${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Library/LoginItems/LaunchAtLoginHelper.app\"\nif [ -d \"$helper\" ] && ! codesign --verify --strict \"$helper\"; then\n  if [ -f \"${TMPDIR}/LaunchAtLogin.entitlements\" ]; then\n    codesign --force --sign - --options runtime --entitlements \"${TMPDIR}/LaunchAtLogin.entitlements\" \"$helper\"\n  else\n    codesign --force --sign - --options runtime \"$helper\"\n  fi\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

@@ -119,6 +119,14 @@ jobs:
           rm -rf package
           mkdir package
           ditto "$APP" package/TomatoBar.app
+          helper="package/TomatoBar.app/Contents/Library/LoginItems/LaunchAtLoginHelper.app"
+          if [ -d "$helper" ] && ! codesign --verify --strict "$helper"; then
+            echo "Re-signing LaunchAtLoginHelper ad-hoc"
+            codesign --force --sign - --options runtime "$helper"
+            codesign --force --sign - --options runtime \
+              --entitlements TomatoBar/TomatoBar.entitlements \
+              package/TomatoBar.app
+          fi
           codesign --verify --deep --strict --verbose=2 package/TomatoBar.app
           (
             cd package
