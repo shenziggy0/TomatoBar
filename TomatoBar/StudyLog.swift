@@ -31,14 +31,36 @@ enum TBStudyClock {
 /// The dictionary key is `dailyStudySeconds`, and each entry is `yyyy-MM-dd`
 /// (local calendar) mapped to seconds. Reading "today" is empty after the
 /// local day rolls over, which is the daily reset. Older days stay stored.
-struct TBStudyLedger {
+final class TBStudyLedger {
     static let defaultsKey = "dailyStudySeconds"
 
-    var defaults: UserDefaults
-    var calendar: Calendar
+    static let checkpointKey = "dailyStudyCheckpoint"
+    static let checkpointInterval: TimeInterval = 15
+
+    let defaults: UserDefaults
+    private let calendar: Calendar
+    private var totals: [String: Double]
+    private var changed: [String: Double] = [:]
+    private var sinceCheckpoint: TimeInterval = 0
+
+    init(defaults: UserDefaults, calendar: Calendar) {
+        self.defaults = defaults
+        self.calendar = calendar
+        self.totals = Self.load(defaults, key: Self.defaultsKey)
+        // 检查点只包含已实际计时的日期及累计秒数。进程异常退出后不推算停机时长。
+        // 采用累计值而非差值，即使在更新历史后、清掉检查点前崩溃也不会重复入账。
+        let checkpoint = Self.load(defaults, key: Self.checkpointKey)
+        if !checkpoint.isEmpty {
+            for (day, seconds) in checkpoint {
+                totals[day] = max(totals[day] ?? 0, seconds)
+            }
+            defaults.set(totals, forKey: Self.defaultsKey)
+            defaults.removeObject(forKey: Self.checkpointKey)
+        }
+    }
 
     func seconds(on date: Date) -> TimeInterval {
-        load()[dayKey(for: date)] ?? 0
+        totals[dayKey(for: date)] ?? 0
     }
 
     /// Adds the wall-clock span, splitting it at each local midnight so a
@@ -47,7 +69,6 @@ struct TBStudyLedger {
         guard end > start else {
             return
         }
-        var totals = load()
         var cursor = start
         while cursor < end {
             let dayStart = calendar.startOfDay(for: cursor)
@@ -57,10 +78,28 @@ struct TBStudyLedger {
             }
             let sliceEnd = min(end, nextDay)
             let key = dayKey(for: cursor)
-            totals[key, default: 0] += sliceEnd.timeIntervalSince(cursor)
+            let elapsed = sliceEnd.timeIntervalSince(cursor)
+            totals[key, default: 0] += elapsed
+            changed[key] = totals[key]
+            sinceCheckpoint += elapsed
             cursor = sliceEnd
+            if cursor == nextDay {
+                flush()
+            }
         }
-        save(totals)
+        if sinceCheckpoint >= Self.checkpointInterval {
+            defaults.set(changed, forKey: Self.checkpointKey)
+            sinceCheckpoint = 0
+        }
+    }
+
+    /// 正常结束、跨日和休眠边界才写回兼容旧版本的完整历史。
+    func flush() {
+        guard !changed.isEmpty else { return }
+        defaults.set(totals, forKey: Self.defaultsKey)
+        defaults.removeObject(forKey: Self.checkpointKey)
+        changed.removeAll(keepingCapacity: true)
+        sinceCheckpoint = 0
     }
 
     func dayKey(for date: Date) -> String {
@@ -73,8 +112,8 @@ struct TBStudyLedger {
         )
     }
 
-    private func load() -> [String: Double] {
-        let raw = defaults.dictionary(forKey: Self.defaultsKey) ?? [:]
+    private static func load(_ defaults: UserDefaults, key: String) -> [String: Double] {
+        let raw = defaults.dictionary(forKey: key) ?? [:]
         var totals: [String: Double] = [:]
         for (key, value) in raw {
             if let number = value as? NSNumber {
@@ -82,9 +121,5 @@ struct TBStudyLedger {
             }
         }
         return totals
-    }
-
-    private func save(_ totals: [String: Double]) {
-        defaults.set(totals, forKey: Self.defaultsKey)
     }
 }

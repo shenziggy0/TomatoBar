@@ -8,6 +8,12 @@ enum TBNotification {
     enum Action: String {
         case skipRest
     }
+
+    static func respond(to identifier: String, handler: TBNotificationHandler?, completion: () -> Void) {
+        defer { completion() }
+        guard let action = Action(rawValue: identifier) else { return }
+        handler?(action)
+    }
 }
 
 typealias TBNotificationHandler = (TBNotification.Action) -> Void
@@ -57,12 +63,11 @@ class TBNotificationCenter: NSObject, UNUserNotificationCenterDelegate {
 
     func userNotificationCenter(_: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse,
-                                withCompletionHandler _: @escaping () -> Void)
+                                withCompletionHandler completionHandler: @escaping () -> Void)
     {
-        if handler != nil {
-            if let action = TBNotification.Action(rawValue: response.actionIdentifier) {
-                handler!(action)
-            }
+        let identifier = response.actionIdentifier
+        DispatchQueue.main.async { [weak self] in
+            TBNotification.respond(to: identifier, handler: self?.handler, completion: completionHandler)
         }
     }
 

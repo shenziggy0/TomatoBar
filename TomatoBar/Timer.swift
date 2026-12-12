@@ -21,7 +21,7 @@ class TBTimer: ObservableObject {
     private var countUpStart: Date?
     private var studyAnchor: Date?
     private var studyCap: Date?
-    private let studyLedger = TBStudyLedger(defaults: .standard, calendar: .current)
+    private let studyLedger = TBStudyLedger(defaults: .standard, calendar: .autoupdatingCurrent)
     private var timerFormatter = DateComponentsFormatter()
     @Published var timeLeftString: String = ""
     @Published var todayStudySeconds: TimeInterval = 0
@@ -107,10 +107,18 @@ class TBTimer: ObservableObject {
         scheduleDayChangeRefresh()
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(onWillTerminate),
+            selector: #selector(onWillTerminate(_:)),
             name: NSApplication.willTerminateNotification,
             object: nil
         )
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                self,
+                selector: #selector(onSleepBoundary(_:)),
+                name: name,
+                object: nil
+            )
+        }
     }
 
     @objc func handleGetURLEvent(_ event: NSAppleEventDescriptor,
@@ -354,17 +362,30 @@ class TBTimer: ObservableObject {
         reloadTodayTotal()
     }
 
-    private func endStudy() {
+    private func flushStudy() {
         accrueStudy(until: Date())
+        studyLedger.flush()
+    }
+
+    private func endStudy() {
+        flushStudy()
         studyAnchor = nil
         studyCap = nil
     }
 
-    @objc private func onWillTerminate() {
+    @objc private func onWillTerminate(_: Notification) {
         endStudy()
     }
 
+    @objc private func onSleepBoundary(_: Notification) {
+        // 保留锚点，唤醒时补齐漏掉的计时。番茄钟仍只算到计划结束时间。
+        flushStudy()
+        reloadTodayTotal()
+        refreshMenuBarTitle()
+    }
+
     private func handleDayChange() {
+        flushStudy()
         reloadTodayTotal()
         refreshMenuBarTitle()
         scheduleDayChangeRefresh()
