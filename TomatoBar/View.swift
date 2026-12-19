@@ -70,6 +70,14 @@ private struct SettingsView: View {
                                        comment: "Stop after break label"))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.toggleStyle(.switch)
+            Toggle(isOn: $timer.excludeCountUpSleep) {
+                Text(NSLocalizedString("SettingsView.excludeCountUpSleep.label",
+                                       comment: "Exclude sleep from count-up label"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .toggleStyle(.switch)
+            .help(NSLocalizedString("SettingsView.excludeCountUpSleep.help",
+                                    comment: "Exclude sleep from count-up hint"))
             HStack {
                 Text(NSLocalizedString("SettingsView.menuBarContent.label",
                                        comment: "Menu bar content label"))
@@ -149,10 +157,13 @@ private enum ChildView {
 struct TBPopoverView: View {
     @ObservedObject var timer = TBTimer()
     @State private var buttonHovered = false
+    @State private var confirmingClearToday = false
     @State private var activeChildView = ChildView.intervals
 
     private var startLabel = NSLocalizedString("TBPopoverView.start.label", comment: "Start label")
     private var stopLabel = NSLocalizedString("TBPopoverView.stop.label", comment: "Stop label")
+    private var pauseLabel = NSLocalizedString("TBPopoverView.pause.label", comment: "Pause label")
+    private var resumeLabel = NSLocalizedString("TBPopoverView.resume.label", comment: "Resume label")
 
     private var timerModeBinding: Binding<TBTimerMode> {
         Binding(
@@ -186,27 +197,92 @@ struct TBPopoverView: View {
             .help(NSLocalizedString("TBPopoverView.todayTotal.help",
                                     comment: "Today's study hint"))
 
-            Button {
-                timer.startStop()
-                TBStatusItem.shared.closePopover(nil)
-            } label: {
-                Text(timer.timer != nil ?
-                     (buttonHovered ? stopLabel : timer.timeLeftString) :
-                        startLabel)
-                    /*
-                      When appearance is set to "Dark" and accent color is set to "Graphite"
-                      "defaultAction" button label's color is set to the same color as the
-                      button, making the button look blank. #24
-                     */
-                    .foregroundColor(Color.white)
-                    .font(.system(.body).monospacedDigit())
-                    .frame(maxWidth: .infinity)
+            if confirmingClearToday {
+                HStack {
+                    Button {
+                        timer.clearTodayStudy()
+                        confirmingClearToday = false
+                    } label: {
+                        Text(NSLocalizedString("TBPopoverView.clearToday.confirm",
+                                               comment: "Confirm clearing today's study"))
+                            .frame(maxWidth: .infinity)
+                    }
+                    Button {
+                        confirmingClearToday = false
+                    } label: {
+                        Text(NSLocalizedString("TBPopoverView.clearToday.cancel",
+                                               comment: "Cancel clearing today's study"))
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .controlSize(.small)
+            } else {
+                Button {
+                    confirmingClearToday = true
+                } label: {
+                    Text(NSLocalizedString("TBPopoverView.clearToday.label",
+                                           comment: "Clear today's study label"))
+                        .frame(maxWidth: .infinity)
+                }
+                .controlSize(.small)
+                .disabled(timer.todayStudySeconds <= 0)
+                .help(NSLocalizedString("TBPopoverView.clearToday.help",
+                                        comment: "Clear today's study hint"))
             }
-            .onHover { over in
-                buttonHovered = over
+
+            if timer.timerMode == .countUp && timer.sessionActive {
+                HStack {
+                    Button {
+                        if timer.countUpPaused {
+                            timer.resumeCountUp()
+                        } else {
+                            timer.pauseCountUp()
+                        }
+                    } label: {
+                        Text(timer.countUpPaused ? resumeLabel : pauseLabel)
+                            .foregroundColor(Color.white)
+                            .font(.system(.body).monospacedDigit())
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
+
+                    Button {
+                        timer.startStop()
+                        TBStatusItem.shared.closePopover(nil)
+                    } label: {
+                        Text(buttonHovered ? stopLabel : timer.timeLeftString)
+                            .font(.system(.body).monospacedDigit())
+                            .frame(maxWidth: .infinity)
+                    }
+                    .onHover { over in
+                        buttonHovered = over
+                    }
+                    .controlSize(.large)
+                }
+            } else {
+                Button {
+                    timer.startStop()
+                    TBStatusItem.shared.closePopover(nil)
+                } label: {
+                    Text(timer.timer != nil ?
+                         (buttonHovered ? stopLabel : timer.timeLeftString) :
+                            startLabel)
+                        /*
+                          When appearance is set to "Dark" and accent color is set to "Graphite"
+                          "defaultAction" button label's color is set to the same color as the
+                          button, making the button look blank. #24
+                         */
+                        .foregroundColor(Color.white)
+                        .font(.system(.body).monospacedDigit())
+                        .frame(maxWidth: .infinity)
+                }
+                .onHover { over in
+                    buttonHovered = over
+                }
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
             }
-            .controlSize(.large)
-            .keyboardShortcut(.defaultAction)
 
             Picker("", selection: $activeChildView) {
                 Text(NSLocalizedString("TBPopoverView.intervals.label",
@@ -273,6 +349,7 @@ struct TBPopoverView: View {
 //            .frame(width: 240, height: 276)
             .padding(12)
             .onAppear {
+                confirmingClearToday = false
                 timer.reloadTodayTotal()
                 timer.updateTimeLeft()
             }

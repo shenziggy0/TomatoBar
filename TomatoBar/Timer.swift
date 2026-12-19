@@ -10,6 +10,7 @@ class TBTimer: ObservableObject {
     @AppStorage("workIntervalsInSet") var workIntervalsInSet = 4
     @AppStorage("timerMode") var timerMode: TBTimerMode = .pomodoro
     @AppStorage("menuBarContent") var menuBarContent: TBMenuBarContent = .timer
+    @AppStorage("excludeCountUpSleep") var excludeCountUpSleep = false
     // This preference is "hidden"
     @AppStorage("overrunTimeLimit") var overrunTimeLimit = -60.0
 
@@ -18,7 +19,7 @@ class TBTimer: ObservableObject {
     private var consecutiveWorkIntervals: Int = 0
     private var notificationCenter = TBNotificationCenter()
     private var finishTime: Date?
-    private var countUpStart: Date?
+    private var countUpSession = TBCountUpSession()
     private var studyAnchor: Date?
     private var studyCap: Date?
     private let studyLedger = TBStudyLedger(defaults: .standard, calendar: .autoupdatingCurrent)
@@ -26,6 +27,8 @@ class TBTimer: ObservableObject {
     @Published var timeLeftString: String = ""
     @Published var todayStudySeconds: TimeInterval = 0
     @Published var timer: DispatchSourceTimer?
+    @Published var sessionActive = false
+    @Published var countUpPaused = false
 
     init() {
         /*
@@ -49,7 +52,8 @@ class TBTimer: ObservableObject {
          *      timerFired (stopAfterBreak)
          *
          * Count-up mode uses the same start/stop event and never enters
-         * work or rest: idle -> countUp -> idle.
+         * work or rest: idle -> countUp -> idle. Pause and resume stay in
+         * the countUp state so Pomodoro transitions are unchanged.
          */
         migrateMenuBarContentIfNeeded()
 
@@ -155,6 +159,40 @@ class TBTimer: ObservableObject {
         stateMachine <-! .skipRest
     }
 
+    func pauseCountUp() {
+        guard timerMode == .countUp,
+              stateMachine.state == .countUp,
+              countUpSession.isRunning else {
+            return
+        }
+        let now = Date()
+        countUpSession.pause(at: now)
+        accrueStudy(until: now)
+        studyAnchor = nil
+        studyLedger.flush()
+        countUpPaused = true
+        player.stopTicking()
+        stopTimer()
+        refreshTimeString()
+        refreshMenuBarTitle()
+    }
+
+    func resumeCountUp() {
+        guard timerMode == .countUp,
+              stateMachine.state == .countUp,
+              countUpSession.isPaused else {
+            return
+        }
+        let now = Date()
+        countUpSession.resume(at: now)
+        beginStudy(at: now, cappedAt: nil)
+        countUpPaused = false
+        player.startTicking()
+        startDispatchTimer()
+        refreshTimeString()
+        refreshMenuBarTitle()
+    }
+
     /// Stops a running session first so its study time is recorded, then switches mode.
     func setTimerMode(_ mode: TBTimerMode) {
         guard mode != timerMode else {
@@ -168,7 +206,7 @@ class TBTimer: ObservableObject {
 
     func updateTimeLeft() {
         refreshTimeString()
-        if stateMachine.state == .work || stateMachine.state == .countUp {
+        if stateMachine.state == .work || countUpSession.isRunning {
             accrueStudy(until: Date())
         }
         refreshMenuBarTitle()
@@ -178,9 +216,18 @@ class TBTimer: ObservableObject {
         todayStudySeconds = studyLedger.seconds(on: Date())
     }
 
+    /// Records any in-progress study, then zeros today's total. A session that
+    /// is still running keeps counting from this moment.
+    func clearTodayStudy() {
+        flushStudy()
+        studyLedger.clear(on: Date())
+        reloadTodayTotal()
+        refreshMenuBarTitle()
+    }
+
     private func refreshTimeString() {
-        if stateMachine.state == .countUp, let countUpStart {
-            timeLeftString = TBDurationFormat.string(from: Date().timeIntervalSince(countUpStart))
+        if stateMachine.state == .countUp, countUpSession.isActive {
+            timeLeftString = TBDurationFormat.string(from: countUpSession.elapsed(at: Date()))
         } else if let finishTime {
             timeLeftString = timerFormatter.string(from: Date(), to: finishTime) ?? "00:00"
         }
@@ -198,7 +245,7 @@ class TBTimer: ObservableObject {
         case .hidden:
             TBStatusItem.shared.setTitle(title: nil)
         case .timer:
-            if timer != nil {
+            if timer != nil || countUpPaused || countUpSession.frozenForSleep {
                 TBStatusItem.shared.setTitle(title: timeLeftString)
             } else {
                 TBStatusItem.shared.setTitle(title: nil)
@@ -220,7 +267,8 @@ class TBTimer: ObservableObject {
     private func startTimer(seconds: Int) {
         let start = Date()
         finishTime = start.addingTimeInterval(TimeInterval(seconds))
-        countUpStart = nil
+        countUpSession.stop()
+        countUpPaused = false
         if stateMachine.state == .work {
             beginStudy(at: start, cappedAt: finishTime)
         }
@@ -229,7 +277,8 @@ class TBTimer: ObservableObject {
 
     private func startCountUpTimer() {
         let start = Date()
-        countUpStart = start
+        countUpSession.start(at: start)
+        countUpPaused = false
         timeLeftString = TBDurationFormat.string(from: 0)
         beginStudy(at: start, cappedAt: nil)
         startDispatchTimer()
@@ -245,6 +294,9 @@ class TBTimer: ObservableObject {
         DispatchQueue.main.async { [self] in
             let state = stateMachine.state
             guard state == .work || state == .rest || state == .countUp else {
+                return
+            }
+            if state == .countUp, !self.countUpSession.isRunning {
                 return
             }
             updateTimeLeft()
@@ -282,6 +334,7 @@ class TBTimer: ObservableObject {
     }
 
     private func onWorkStart(context _: TBStateMachine.Context) {
+        sessionActive = true
         TBStatusItem.shared.setIcon(name: .work)
         player.playWindup()
         player.startTicking()
@@ -299,6 +352,8 @@ class TBTimer: ObservableObject {
     }
 
     private func onCountUpStart(context _: TBStateMachine.Context) {
+        sessionActive = true
+        countUpPaused = false
         TBStatusItem.shared.setIcon(name: .work)
         player.playWindup()
         player.startTicking()
@@ -307,6 +362,8 @@ class TBTimer: ObservableObject {
 
     private func onCountUpEnd(context _: TBStateMachine.Context) {
         endStudy()
+        countUpSession.stop()
+        countUpPaused = false
         player.stopTicking()
     }
 
@@ -326,6 +383,7 @@ class TBTimer: ObservableObject {
             category: .restStarted
         )
         TBStatusItem.shared.setIcon(name: imgName)
+        sessionActive = true
         startTimer(seconds: length * 60)
     }
 
@@ -342,6 +400,9 @@ class TBTimer: ObservableObject {
 
     private func onIdleStart(context _: TBStateMachine.Context) {
         stopTimer()
+        sessionActive = false
+        countUpPaused = false
+        countUpSession.stop()
         TBStatusItem.shared.setIcon(name: .idle)
         consecutiveWorkIntervals = 0
         refreshMenuBarTitle()
@@ -377,15 +438,52 @@ class TBTimer: ObservableObject {
         endStudy()
     }
 
-    @objc private func onSleepBoundary(_: Notification) {
-        // 保留锚点，唤醒时补齐漏掉的计时。番茄钟仍只算到计划结束时间。
-        flushStudy()
+    @objc private func onSleepBoundary(_ notification: Notification) {
+        let now = Date()
+        if notification.name == NSWorkspace.willSleepNotification {
+            handleWillSleep(at: now)
+        } else if notification.name == NSWorkspace.didWakeNotification {
+            handleDidWake(at: now)
+        }
         reloadTodayTotal()
         refreshMenuBarTitle()
     }
 
+    /// Pomodoro keeps its study anchor so wake can fill the gap up to the
+    /// scheduled work end. Count-up does the same unless sleep is excluded.
+    private func handleWillSleep(at now: Date) {
+        if stateMachine.state == .countUp,
+           !TBStudyClock.shouldAccrueCountUpSleep(excludeSleep: excludeCountUpSleep),
+           countUpSession.isRunning {
+            countUpSession.willSleep(at: now, excludeSleep: true)
+            accrueStudy(until: now)
+            studyAnchor = nil
+            studyLedger.flush()
+            player.stopTicking()
+            stopTimer()
+            refreshTimeString()
+            return
+        }
+        // 保留锚点，唤醒时补齐漏掉的计时。番茄钟仍只算到计划结束时间。
+        flushStudy()
+    }
+
+    private func handleDidWake(at now: Date) {
+        if stateMachine.state == .countUp, countUpSession.frozenForSleep {
+            countUpSession.didWake(at: now, excludeSleep: true)
+            beginStudy(at: now, cappedAt: nil)
+            player.startTicking()
+            startDispatchTimer()
+            refreshTimeString()
+            return
+        }
+        flushStudy()
+        refreshTimeString()
+    }
+
     private func handleDayChange() {
         flushStudy()
+        studyLedger.pruneExpired(relativeTo: Date())
         reloadTodayTotal()
         refreshMenuBarTitle()
         scheduleDayChangeRefresh()

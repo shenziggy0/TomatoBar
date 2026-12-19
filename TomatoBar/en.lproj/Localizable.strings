@@ -7,6 +7,8 @@
 "IntervalsView.workIntervalsInSet.help" = "Number of working intervals in the set, after which a lengthy break taken";
 "SettingsView.shortcut.label" = "Shortcut";
 "SettingsView.stopAfterBreak.label" = "Stop after break";
+"SettingsView.excludeCountUpSleep.label" = "Exclude sleep from count-up";
+"SettingsView.excludeCountUpSleep.help" = "When on, time while the Mac is asleep is left out of count-up and today's study. Pomodoro is unchanged.";
 "SettingsView.showTimerInMenuBar.label" = "Show timer in menu bar";
 "SettingsView.menuBarContent.label" = "Menu bar:";
 "SettingsView.menuBarContent.timer" = "Timer";
@@ -18,11 +20,17 @@
 "SoundsView.isTickingEnabled.label" = "Ticking";
 "TBPopoverView.mode.pomodoro" = "Pomodoro";
 "TBPopoverView.mode.countUp" = "Count up";
-"TBPopoverView.mode.help" = "Count up runs from 0:00 until you stop. Switching modes stops the current session. Pomodoro intervals, sounds, and breaks are unchanged.";
+"TBPopoverView.mode.help" = "Count up runs from 0:00, can be paused and resumed, and stops when you choose Stop. Switching modes stops the current session and keeps the study time already recorded. Pomodoro intervals, sounds, and breaks are unchanged.";
 "TBPopoverView.todayTotal.label" = "Today's study";
 "TBPopoverView.todayTotal.help" = "Time actually spent in work intervals and count-up sessions today. Short and long breaks are not included.";
+"TBPopoverView.clearToday.label" = "Clear today's study time";
+"TBPopoverView.clearToday.help" = "Clears only today's total. Other days stay stored. A session that is still running keeps counting from now.";
+"TBPopoverView.clearToday.confirm" = "Confirm clear";
+"TBPopoverView.clearToday.cancel" = "Cancel";
 "TBStatusItem.todayTotal.format" = "Today %@";
 "TBPopoverView.start.label" = "Start";
+"TBPopoverView.pause.label" = "Pause";
+"TBPopoverView.resume.label" = "Resume";
 "TBPopoverView.stop.label" = "Stop";
 "TBPopoverView.intervals.label" = "Intervals";
 "TBPopoverView.settings.label" = "Settings";
