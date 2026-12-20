@@ -44,8 +44,8 @@ class TBStatusItem: NSObject, NSApplicationDelegate {
         if let host = popover.contentViewController?.view {
             host.layoutSubtreeIfNeeded()
             let intrinsic = host.intrinsicContentSize.height
-            // Mode picker and today's total sit above the original controls (~276pt).
-            let height = intrinsic >= 320 ? intrinsic : 360
+            // Mode picker, today's total, and count-up controls sit above the original controls.
+            let height = intrinsic >= 320 ? intrinsic : 420
             popover.contentSize = NSSize(width: 240, height: height)
         }
 
