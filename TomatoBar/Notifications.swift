@@ -9,25 +9,35 @@ enum TBNotification {
         case skipRest
     }
 
-    static func respond(to identifier: String, handler: TBNotificationHandler?, completion: () -> Void) {
+    static func respond(to identifier: String, requestID: String, handler: TBNotificationHandler?, completion: () -> Void) {
         defer { completion() }
-        guard let action = Action(rawValue: identifier) else { return }
-        handler?(action)
+        guard let action = Action(rawValue: identifier), let id = UUID(uuidString: requestID) else { return }
+        handler?(action, id)
     }
 }
 
-typealias TBNotificationHandler = (TBNotification.Action) -> Void
+typealias TBNotificationHandler = (TBNotification.Action, UUID) -> Void
 
 class TBNotificationCenter: NSObject, UNUserNotificationCenterDelegate {
     private var center = UNUserNotificationCenter.current()
     private var handler: TBNotificationHandler?
+
+    var onPermissionChange: ((Bool) -> Void)?
+
+    func refreshPermission() {
+        center.getNotificationSettings { [weak self] settings in
+            let denied = settings.authorizationStatus == .denied || settings.alertSetting == .disabled
+            DispatchQueue.main.async { self?.onPermissionChange?(denied) }
+        }
+    }
 
     override init() {
         super.init()
 
         center.requestAuthorization(
             options: [.alert]
-        ) { _, error in
+        ) { [weak self] _, error in
+            self?.refreshPermission()
             if error != nil {
                 print("Error requesting notification authorization: \(error!)")
             }
@@ -62,22 +72,33 @@ class TBNotificationCenter: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func userNotificationCenter(_: UNUserNotificationCenter,
+                                willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list])
+    }
+
+    func dismiss(_ id: UUID) {
+        center.removeDeliveredNotifications(withIdentifiers: [id.uuidString])
+    }
+
+    func userNotificationCenter(_: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void)
     {
         let identifier = response.actionIdentifier
+        let requestID = response.notification.request.identifier
         DispatchQueue.main.async { [weak self] in
-            TBNotification.respond(to: identifier, handler: self?.handler, completion: completionHandler)
+            TBNotification.respond(to: identifier, requestID: requestID, handler: self?.handler, completion: completionHandler)
         }
     }
 
-    func send(title: String, body: String, category: TBNotification.Category) {
+    func send(title: String, body: String, category: TBNotification.Category, id: UUID = UUID()) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.categoryIdentifier = category.rawValue
         let request = UNNotificationRequest(
-            identifier: UUID().uuidString,
+            identifier: id.uuidString,
             content: content,
             trigger: nil
         )

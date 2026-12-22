@@ -36,14 +36,12 @@ private func date(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: 
 
 private var suites: [String] = []
 
-private func makeLedger() -> TBStudyLedger {
+private func makeLedger(now: Date = date(2026, 12, 9, 12, 0, 0)) -> TBStudyLedger {
     let name = "TBStudyLedgerTests.\(UUID().uuidString)"
     suites.append(name)
     let defaults = UserDefaults(suiteName: name)!
     defaults.removePersistentDomain(forName: name)
-    return TBStudyLedger(defaults: defaults, calendar: calendar) {
-        date(2026, 12, 9, 12, 0, 0)
-    }
+    return TBStudyLedger(defaults: defaults, calendar: calendar) { now }
 }
 
 @main
@@ -109,7 +107,7 @@ struct StudyLedgerTestMain {
 
         checkCheckpoints()
         checkSleepAndMidnight()
-        checkCountUpPauseAndSleep()
+        checkWeekAcrossDST()
         checkClearToday()
         checkPruneExpiredDays()
         print("StudyLedger tests passed")
@@ -151,6 +149,17 @@ struct StudyLedgerTestMain {
         expectNear(reloaded.seconds(on: start.addingTimeInterval(-86400)), 5400, "历史记录不受影响")
     }
 
+    private static func checkWeekAcrossDST() {
+        let original = calendar
+        defer { calendar = original }
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let ledger = makeLedger(now: date(2026, 3, 9, 12, 0, 0))
+        ledger.add(from: date(2026, 3, 7, 23, 59, 50), to: date(2026, 3, 9, 0, 0, 10))
+        let days = ledger.week(ending: date(2026, 3, 9, 0, 1, 0))
+        expect(days.map { calendar.component(.day, from: $0.date) } == [3, 4, 5, 6, 7, 8, 9], "七天按本地日历排列")
+        expect(days.map(\.seconds) == [0, 0, 0, 0, 10, 23 * 3600, 10], "夏令时跨日按实际秒数统计")
+    }
+
     private static func checkSleepAndMidnight() {
         let ledger = makeLedger()
         let start = date(2026, 12, 8, 23, 59, 50)
@@ -178,87 +187,17 @@ struct StudyLedgerTestMain {
         expectNear(countUp.seconds(on: wake), 7190, "正计时补齐休眠期间丢失的计时")
     }
 
-    private static func checkCountUpPauseAndSleep() {
-        var session = TBCountUpSession()
-        let start = date(2026, 12, 8, 9, 0, 0)
-        session.start(at: start)
-        expect(session.isRunning, "count-up starts running")
-        expectNear(session.elapsed(at: start.addingTimeInterval(10)), 10, "running elapsed")
-
-        session.pause(at: start.addingTimeInterval(10))
-        expect(session.isPaused, "pause freezes the session")
-        expect(!session.isRunning, "paused session is not running")
-        expectNear(session.elapsed(at: start.addingTimeInterval(40)), 10, "pause does not add waiting time")
-
-        session.resume(at: start.addingTimeInterval(40))
-        expect(session.isRunning, "resume continues the same session")
-        expectNear(session.elapsed(at: start.addingTimeInterval(43)), 13, "resume keeps time already counted")
-
-        session.stop()
-        expect(!session.isActive, "stop clears the session")
-        expectNear(session.elapsed(at: start.addingTimeInterval(50)), 0, "stopped session shows zero")
-
-        var excluded = TBCountUpSession()
-        excluded.start(at: start)
-        excluded.willSleep(at: start.addingTimeInterval(10), excludeSleep: true)
-        expect(excluded.frozenForSleep, "excluded sleep freezes a running count-up")
-        expectNear(excluded.elapsed(at: start.addingTimeInterval(100)), 10, "sleep gap is left out of the display")
-        excluded.didWake(at: start.addingTimeInterval(100), excludeSleep: true)
-        expect(excluded.isRunning, "wake resumes a count-up frozen for sleep")
-        expectNear(excluded.elapsed(at: start.addingTimeInterval(105)), 15, "time after wake continues from the frozen value")
-
-        var included = TBCountUpSession()
-        included.start(at: start)
-        included.willSleep(at: start.addingTimeInterval(10), excludeSleep: false)
-        expect(included.isRunning, "default sleep keeps the count-up running")
-        expectNear(included.elapsed(at: start.addingTimeInterval(100)), 100, "default sleep stays on the count-up clock")
-
-        var pausedThenSleep = TBCountUpSession()
-        pausedThenSleep.start(at: start)
-        pausedThenSleep.pause(at: start.addingTimeInterval(8))
-        pausedThenSleep.willSleep(at: start.addingTimeInterval(20), excludeSleep: true)
-        expect(pausedThenSleep.isPaused, "a user pause stays paused across sleep")
-        pausedThenSleep.didWake(at: start.addingTimeInterval(80), excludeSleep: true)
-        expect(pausedThenSleep.isPaused, "wake does not resume a user pause")
-        expectNear(pausedThenSleep.elapsed(at: start.addingTimeInterval(90)), 8, "paused elapsed stays frozen")
-
-        expect(!TBStudyClock.shouldAccrueCountUpSleep(excludeSleep: true), "exclude setting skips sleep accrual")
-        expect(TBStudyClock.shouldAccrueCountUpSleep(excludeSleep: false), "default setting keeps sleep accrual")
-
-        let ledger = makeLedger()
-        let sleep = start.addingTimeInterval(10)
-        let wake = start.addingTimeInterval(100)
-        ledger.add(from: start, to: sleep)
-        // 排除睡眠时，唤醒后从新锚点继续，不把睡眠区间写入今日学习。
-        ledger.add(from: wake, to: wake.addingTimeInterval(5))
-        ledger.flush()
-        expectNear(ledger.seconds(on: start), 15, "excluded sleep is omitted from today's study")
-
-        let pomodoro = makeLedger()
-        let pomodoroSleep = start.addingTimeInterval(4)
-        let pomodoroWake = start.addingTimeInterval(7200)
-        let pomodoroCap = start.addingTimeInterval(18)
-        pomodoro.add(from: start, to: pomodoroSleep)
-        let pomodoroEnd = TBStudyClock.accrueEnd(
-            anchor: pomodoroSleep,
-            now: pomodoroWake,
-            cap: pomodoroCap
-        )!
-        pomodoro.add(from: pomodoroSleep, to: pomodoroEnd)
-        pomodoro.flush()
-        expectNear(pomodoro.seconds(on: start), 18, "pomodoro still credits sleep only up to the scheduled end")
-    }
-
     private static func checkClearToday() {
         let ledger = makeLedger()
         let today = date(2026, 12, 9, 8, 0, 0)
         let yesterday = date(2026, 12, 8, 8, 0, 0)
         ledger.add(from: yesterday, to: yesterday.addingTimeInterval(600))
         ledger.add(from: today, to: today.addingTimeInterval(300))
-        ledger.flush()
+        expect(ledger.defaults.object(forKey: TBStudyLedger.checkpointKey) != nil, "clear starts with a pending checkpoint")
         ledger.clear(on: today)
         expectNear(ledger.seconds(on: today), 0, "clearing today zeros the local-day total")
         expectNear(ledger.seconds(on: yesterday), 600, "clearing today keeps other days")
+        expect(ledger.week(ending: today).suffix(2).map(\.seconds) == [600, 0], "weekly chart reflects cleared day")
         let reloaded = TBStudyLedger(defaults: ledger.defaults, calendar: calendar) {
             date(2026, 12, 9, 12, 0, 0)
         }

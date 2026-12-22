@@ -15,6 +15,7 @@ struct TBApp: App {
     @NSApplicationDelegateAdaptor(TBStatusItem.self) var appDelegate
 
     init() {
+        TBSessionSettings.migrateSleepPreference(in: .standard)
         TBStatusItem.shared = appDelegate
         LaunchAtLogin.migrateIfNeeded()
         logger.append(event: TBLogEventAppStart())
@@ -26,7 +27,8 @@ struct TBApp: App {
 }
 
 class TBStatusItem: NSObject, NSApplicationDelegate {
-    private var popover = NSPopover()
+    private let popover = NSPopover()
+    private lazy var timer = TBTimer()
     private var statusBarItem: NSStatusItem?
     static var shared: TBStatusItem!
 
@@ -36,21 +38,24 @@ class TBStatusItem: NSObject, NSApplicationDelegate {
         )
         statusBarItem?.button?.imagePosition = .imageLeft
 
-        let view = TBPopoverView()
-
+        let view = TBPopoverView(timer: timer)
         popover.behavior = .transient
-        popover.contentViewController = NSViewController()
-        popover.contentViewController?.view = NSHostingView(rootView: view)
-        if let host = popover.contentViewController?.view {
-            host.layoutSubtreeIfNeeded()
-            let intrinsic = host.intrinsicContentSize.height
-            // Mode picker, today's total, and count-up controls sit above the original controls.
-            let height = intrinsic >= 320 ? intrinsic : 420
-            popover.contentSize = NSSize(width: 240, height: height)
-        }
+        let host = NSHostingController(rootView: view)
+        popover.contentViewController = host
+        resize(to: host.view.fittingSize)
 
         setIcon(name: .idle)
         statusBarItem?.button?.action = #selector(TBStatusItem.togglePopover(_:))
+    }
+
+    func resize(to size: NSSize) {
+        guard size.width > 0, size.height > 0, size != popover.contentSize else { return }
+        popover.contentSize = size
+    }
+
+    func showPauseIcon() {
+        statusBarItem?.button?.image = NSImage(systemSymbolName: "pause.circle",
+                                                accessibilityDescription: NSLocalizedString("Phase.paused", comment: "Paused"))
     }
 
     func setTitle(title: String?) {
@@ -74,6 +79,8 @@ class TBStatusItem: NSObject, NSApplicationDelegate {
 
     func showPopover(_: AnyObject?) {
         if let button = statusBarItem?.button {
+            timer.notifications.refreshPermission()
+            timer.perform(.tick)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: NSRectEdge.minY)
             popover.contentViewController?.view.window?.makeKey()
         }

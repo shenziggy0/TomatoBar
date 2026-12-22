@@ -23,15 +23,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Test study ledger and notification actions
-        run: |
-          xcrun swiftc -o "$RUNNER_TEMP/study-ledger-tests" \
-            TomatoBar/StudyLog.swift Tests/StudyLedgerTests.swift
-          "$RUNNER_TEMP/study-ledger-tests"
-          xcrun swiftc -o "$RUNNER_TEMP/notification-tests" \
-            TomatoBar/Notifications.swift Tests/NotificationActionTests.swift
-          "$RUNNER_TEMP/notification-tests"
-
       - name: Build
         run: |
           set -euo pipefail
@@ -119,6 +110,18 @@ jobs:
             find build/Build/Products -name '*.app' -type d || true
             exit 1
           fi
+          for notice in LICENSE THIRD_PARTY_NOTICES.txt; do
+            cmp "$notice" "$APP/Contents/Resources/$notice"
+          done
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            awk -v heading="## [$MARKETING_VERSION]" '
+              /^## / { if (found) exit; found = (index($0, heading) == 1); next }
+              found { print }
+            ' CHANGELOG.md > release-notes.md
+            test -s release-notes.md
+          fi
+          # Reuse the exact SwiftState checkout resolved by the app build.
+          bash Tests/run-offline.sh build/SourcePackages/checkouts/SwiftState
           rm -rf package
           mkdir package
           ditto "$APP" package/TomatoBar.app
@@ -166,15 +169,6 @@ jobs:
           files: |
             TomatoBar-${{ env.VERSION }}.zip
             TomatoBar-${{ env.VERSION }}.dmg
-          body: |
-            Modified fork of [ivoronin/TomatoBar](https://github.com/ivoronin/TomatoBar) with a count-up timer and today's study total.
-
-            The build is ad-hoc signed, or signed with a certificate created in CI. No paid Apple Developer account is required.
-
-            If macOS says the app is damaged or from an unidentified developer, clear the download quarantine and open it once:
-
-            ```
-            xattr -dr com.apple.quarantine /path/to/TomatoBar.app
-            ```
+          body_path: release-notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

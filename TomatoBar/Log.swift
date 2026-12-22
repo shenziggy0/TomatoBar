@@ -19,10 +19,10 @@ class TBLogEventTransition: TBLogEvent {
     private let fromState: String
     private let toState: String
 
-    init(fromContext ctx: TBStateMachine.Context) {
-        event = "\(ctx.event!)"
-        fromState = "\(ctx.fromState)"
-        toState = "\(ctx.toState)"
+    init(_ event: String, from: TBStateMachineStates, to: TBStateMachineStates) {
+        self.event = event
+        fromState = "\(from)"
+        toState = "\(to)"
     }
 }
 

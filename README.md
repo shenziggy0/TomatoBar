@@ -23,24 +23,32 @@ work and rest intervals, optional sounds, discreet actionable notifications, glo
 TomatoBar is fully sandboxed with no entitlements.
 
 ## This fork
-Modified fork of [ivoronin/TomatoBar](https://github.com/ivoronin/TomatoBar) (MIT, © Ilya Voronin). Pomodoro mode is unchanged. This fork adds:
+Modified fork of [ivoronin/TomatoBar](https://github.com/ivoronin/TomatoBar) (MIT, © Ilya Voronin). This fork adds:
 
-- **Count up.** The segmented control at the top of the popover switches between Pomodoro and a stopwatch. In count-up mode, Start runs from 0:00. Pause freezes the elapsed time, Resume continues from that value, and Stop ends the session. Switching modes stops the session that is running and keeps the study time already recorded. Pomodoro start and stop are unchanged.
-- **Today's study.** Work intervals (including ones you stop early) and count-up sessions are added to a local-day total. Short and long breaks are not. The total is stored in UserDefaults under `dailyStudySeconds`, keyed by `yyyy-MM-dd`, so quitting the app does not clear it, and it resets when the local day changes. A session that crosses midnight is split across the two days. The popover always shows the total. **Clear today's study time** asks for confirmation, then zeros only today. Days older than 90 local days are removed automatically. Settings → Menu bar chooses whether the menu bar shows the current timer, today's total, or nothing. Settings → Exclude sleep from count-up leaves lid-close and system sleep out of the count-up clock and today's total. Pomodoro still uses its scheduled work end.
+- **Count up.** The segmented control at the top of the popover switches between Pomodoro and a stopwatch. In count-up mode, Start runs from 0:00 until you stop it. Switching modes asks for confirmation before resetting active progress. Both modes support pause and resume. Sleep pauses the timer by default. Resume manually after wake, or enable Keep timing during sleep. Explicit count-up sleep choices from 3.8 migrate to both modes.
+- **Today's study.** Work intervals (including ones you stop early) and count-up sessions are added to a local-day total. Short and long breaks are not. The total is stored in UserDefaults under `dailyStudySeconds`, keyed by `yyyy-MM-dd`, so quitting the app does not clear it, and it resets when the local day changes. A session that crosses midnight is split across the two days. The popover always shows the total. Settings → Menu bar chooses whether the menu bar shows the current timer, today's total, or nothing. Stats → Clear today’s study time asks for confirmation. The app keeps today and the previous 89 local days.
+- **Progress.** Short breaks preserve completed rounds even with Stop after break enabled. The Stats tab shows the last seven local days and an optional daily goal.
 
-Download this fork's latest release <a href="https://github.com/shenziggy0/TomatoBar/releases/latest/">here</a>. Pushing a tag that matches `v*.*` (for example `v3.7.0-zh`) builds a GitHub Release and attaches `TomatoBar-<tag>.zip` and `TomatoBar-<tag>.dmg`. The app is signed ad-hoc, without a paid Apple Developer account. If macOS blocks it after download:
+Download the DMG or ZIP from [GitHub Releases](https://github.com/shenziggy0/TomatoBar/releases/latest/). Quit TomatoBar, open the DMG or extract the ZIP and drag TomatoBar.app to Applications. The app is locally signed and not notarized by Apple.
 
-```
-xattr -dr com.apple.quarantine /path/to/TomatoBar.app
-```
+## 安装和使用
 
-本仓库是 [ivoronin/TomatoBar](https://github.com/ivoronin/TomatoBar) 的修改版。弹窗顶部可在「番茄钟」和「正计时」之间切换。正计时从 0:00 向上计时，可以暂停后继续，直到手动停止。菜单栏可以显示当前计时或「今日」学习时长（只计入番茄钟的工作时段和正计时，休息不计入）。时长按本地日期保存在 UserDefaults，退出重开不会丢失，过了零点自动从零开始；跨过午夜的计时会按两天拆开。可以确认后清零今日学习时长，超过 90 天的旧日期会自动清理。设置里可选择睡眠期间不计入正计时。发布标签形如 `v3.7.0-zh`。若下载后系统提示已损坏，先去掉隔离属性再打开：`xattr -dr com.apple.quarantine /path/to/TomatoBar.app`。
+从[发布页](https://github.com/shenziggy0/TomatoBar/releases/latest/)下载 DMG 或 ZIP。退出旧版，打开磁盘映像或解压，把 TomatoBar.app 拖入「应用程序」。安装包未经 Apple 公证，请先核实来源。
+
+- 点击菜单栏图标，选择「番茄钟」或「正计时」，再点「开始」。两种模式与休息阶段都能暂停和继续。短休息正常结束后保留轮次，主动结束时重置本组进度。切换模式前会提示确认重置。
+- 在「统计」查看近七天时长、设置每日目标，或二次确认后清零今天。清零不打断正在进行的计时。记录保存在本机，保留今天及之前 89 天，跨午夜分日累计。暂停和休息不计入学习。
+- 在「设置」选择菜单栏显示内容，分别录制开始与暂停快捷键。默认休眠时暂停，唤醒后手动继续。3.8 中明确设置过的正计时休眠偏好会转换成「休眠期间继续计时」，现在同时作用于两种模式。
+- 在「声音」试听发条声、铃声和滴答声，也可以全部静音。
 
 `brew install --cask tomatobar` installs the upstream app, not this fork.
 
+## 本地复测
+
+在仓库根目录执行 `bash Tests/run-offline.sh`，使用锁定版本的本地 SwiftState 源码、隔离的测试账本和临时编译目录。无需启动应用。详见[功能复测与界面验收清单](Tests/ACCEPTANCE.md)。
+
 ## Integration with other tools
 ### Event log
-TomatoBar logs state transitions in JSON format to `~/Library/Containers/com.github.ivoronin.TomatoBar/Data/Library/Caches/TomatoBar.log`. Use this data to analyze your productivity and enrich other data sources.
+TomatoBar logs state transitions (including `pause` and `resume`) in JSON format to `~/Library/Containers/com.github.ivoronin.TomatoBar/Data/Library/Caches/TomatoBar.log`. Use this data to analyze your productivity and enrich other data sources.
 ### Starting and stopping the timer
 TomatoBar can be controlled using `tomatobar://` URLs. To start or stop the timer from the command line, use `open tomatobar://startStop`.
 
@@ -48,4 +56,6 @@ TomatoBar can be controlled using `tomatobar://` URLs. To start or stop the time
 Touch bar integration and older macOS versions (earlier than Big Sur) are supported by TomatoBar versions prior to 3.0
 
 ## Licenses
- - Timer sounds are licensed from buddhabeats
+- 从 v3.9.0-zh 起，仅本分支有权独立授权的新增部分采用[非商业使用许可](LICENSE)。原版、此前发布的 MIT 内容及旧版本保留原许可。
+- The upstream MIT license remains in [LICENSE](LICENSE). New, independently licensable fork contributions from v3.9.0-zh are for noncommercial use only without prior written permission.
+- Timer sounds are licensed from buddhabeats. See [third-party notices](THIRD_PARTY_NOTICES.txt).

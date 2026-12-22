@@ -2,8 +2,19 @@ import Foundation
 
 /// Formats a duration as `MM:SS`, or `H:MM:SS` once it reaches an hour.
 enum TBDurationFormat {
+    static func wholeSeconds(_ interval: TimeInterval) -> Int {
+        Int(max(0, TBStudyClock.nanoseconds(interval)) / TBStudyClock.unitsPerSecond)
+    }
+
+    static func goalPercent(_ interval: TimeInterval, goalMinutes: Int) -> Int {
+        guard goalMinutes > 0 else { return 0 }
+        // An integral minute divides into exactly 100 equal parts in nanoseconds.
+        let onePercent = Int64(goalMinutes) * (60 * TBStudyClock.unitsPerSecond / 100)
+        return Int(max(0, TBStudyClock.nanoseconds(interval)) / onePercent)
+    }
+
     static func string(from interval: TimeInterval) -> String {
-        let total = max(0, Int(interval.rounded(.down)))
+        let total = wholeSeconds(interval)
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         let seconds = total % 60
@@ -14,98 +25,37 @@ enum TBDurationFormat {
     }
 }
 
-/// End of the span that should be recorded, never past an optional cap (the
-/// scheduled end of a Pomodoro work interval).
+/// Integer arithmetic for measured durations. Persisted totals remain seconds.
 enum TBStudyClock {
-    static func accrueEnd(anchor: Date, now: Date, cap: Date?) -> Date? {
+    static let unitsPerSecond: Int64 = 1_000_000_000
+
+    static func nanoseconds(_ interval: TimeInterval) -> Int64 {
+        Int64((interval * Double(unitsPerSecond)).rounded())
+    }
+
+    static func seconds(_ units: Int64) -> TimeInterval {
+        Double(units) / Double(unitsPerSecond)
+    }
+
+    /// A decimal timestamp such as xx:59.999 can be stored as xx:59.998999953.
+    /// Use the microsecond value only if it reproduces the identical Date.
+    /// This conversion is for calendar placement, never for elapsed time.
+    static func calendarPosition(_ date: Date) -> (second: Date, fractionNS: Int64) {
+        let second = Date(timeIntervalSinceReferenceDate: floor(date.timeIntervalSinceReferenceDate))
+        let fraction = date.timeIntervalSince(second)
+        let micros = Int64((fraction * 1_000_000).rounded())
+        if second.addingTimeInterval(Double(micros) / 1_000_000) == date {
+            return (second, micros * 1_000)
+        }
+        return (second, nanoseconds(fraction))
+    }
+
+    static func accrueEnd<T: Comparable>(anchor: T, now: T, cap: T?) -> T? {
         let end = min(now, cap ?? now)
         guard end > anchor else {
             return nil
         }
         return end
-    }
-
-    /// Count-up may omit sleep from the study total. Pomodoro always keeps the
-    /// existing wall-clock accrual, still capped at the scheduled work end.
-    static func shouldAccrueCountUpSleep(excludeSleep: Bool) -> Bool {
-        !excludeSleep
-    }
-}
-
-/// In-memory count-up clock. Pause freezes elapsed time; resume continues from
-/// the frozen value. Sleep can optionally freeze the same way so lid-close
-/// time is left out of both the display and the study total.
-struct TBCountUpSession: Equatable {
-    private(set) var accumulated: TimeInterval = 0
-    private(set) var runningSince: Date?
-    private(set) var isActive = false
-    private(set) var frozenForSleep = false
-
-    var isRunning: Bool {
-        isActive && runningSince != nil
-    }
-
-    var isPaused: Bool {
-        isActive && runningSince == nil && !frozenForSleep
-    }
-
-    mutating func start(at now: Date) {
-        accumulated = 0
-        runningSince = now
-        isActive = true
-        frozenForSleep = false
-    }
-
-    mutating func pause(at now: Date) {
-        guard isRunning, let start = runningSince else {
-            return
-        }
-        accumulated += max(0, now.timeIntervalSince(start))
-        runningSince = nil
-        frozenForSleep = false
-    }
-
-    mutating func resume(at now: Date) {
-        guard isActive, runningSince == nil, !frozenForSleep else {
-            return
-        }
-        runningSince = now
-    }
-
-    mutating func stop() {
-        accumulated = 0
-        runningSince = nil
-        isActive = false
-        frozenForSleep = false
-    }
-
-    func elapsed(at now: Date) -> TimeInterval {
-        guard isActive else {
-            return 0
-        }
-        if let start = runningSince {
-            return accumulated + max(0, now.timeIntervalSince(start))
-        }
-        return accumulated
-    }
-
-    /// Freezes a running count-up at `now` when sleep should be excluded.
-    /// A session the user already paused stays paused.
-    mutating func willSleep(at now: Date, excludeSleep: Bool) {
-        guard excludeSleep, isRunning else {
-            return
-        }
-        pause(at: now)
-        frozenForSleep = true
-    }
-
-    /// Continues a count-up that was frozen for excluded sleep.
-    mutating func didWake(at now: Date, excludeSleep: Bool) {
-        guard excludeSleep, frozenForSleep else {
-            return
-        }
-        frozenForSleep = false
-        runningSince = now
     }
 }
 
@@ -128,7 +78,7 @@ final class TBStudyLedger {
     private let clock: () -> Date
     private var totals: [String: Double]
     private var changed: [String: Double] = [:]
-    private var sinceCheckpoint: TimeInterval = 0
+    private var sinceCheckpointNS: Int64 = 0
 
     init(defaults: UserDefaults, calendar: Calendar, clock: @escaping () -> Date = { Date() }) {
         self.defaults = defaults
@@ -152,33 +102,55 @@ final class TBStudyLedger {
         totals[dayKey(for: date)] ?? 0
     }
 
-    /// Adds the wall-clock span, splitting it at each local midnight so a
-    /// session that crosses midnight is attributed to the day it accrues on.
+    /// Oldest first, including empty days. Use calendar days across DST boundaries.
+    func week(ending date: Date) -> [TBStudyDay] {
+        let today = calendar.startOfDay(for: date)
+        return (-6...0).compactMap { offset in
+            guard let day = calendar.date(byAdding: .day, value: offset, to: today) else { return nil }
+            return TBStudyDay(date: day, seconds: seconds(on: day))
+        }
+    }
+
     func add(from start: Date, to end: Date) {
-        guard end > start else {
-            return
-        }
-        var cursor = start
-        while cursor < end {
-            let dayStart = calendar.startOfDay(for: cursor)
-            guard let nextDay = calendar.date(byAdding: .day, value: 1, to: dayStart),
-                  nextDay > cursor else {
-                break
-            }
-            let sliceEnd = min(end, nextDay)
+        let a = TBStudyClock.calendarPosition(start)
+        let b = TBStudyClock.calendarPosition(end)
+        let whole = TBStudyClock.nanoseconds(b.second.timeIntervalSince(a.second))
+        add(from: start, nanoseconds: whole + b.fractionNS - a.fractionNS)
+    }
+
+    /// Only pass whole seconds to Calendar. Keep the subsecond position in
+    /// integer units so midnight minus a delayed tick cannot shift credit.
+    func add(from start: Date, offsetNS: Int64 = 0, nanoseconds: Int64) {
+        guard nanoseconds > 0 else { return }
+        let (second, fractionNS) = TBStudyClock.calendarPosition(start)
+        let position = fractionNS + offsetNS
+        let units = TBStudyClock.unitsPerSecond
+        // A clock correction can produce a negative offset. Use floor division
+        // so the remainder always belongs to the second containing the cursor.
+        var fraction = position % units
+        if fraction < 0 { fraction += units }
+        var cursor = second.addingTimeInterval(TimeInterval((position - fraction) / units))
+        var remaining = nanoseconds
+        while remaining > 0 {
+            guard let boundary = calendar.dateInterval(of: .day, for: cursor)?.end,
+                  boundary > cursor else { break }
+            let untilBoundary = TBStudyClock.nanoseconds(boundary.timeIntervalSince(cursor)) - fraction
+            let slice = min(remaining, untilBoundary)
             let key = dayKey(for: cursor)
-            let elapsed = sliceEnd.timeIntervalSince(cursor)
-            totals[key, default: 0] += elapsed
+            let previous = TBStudyClock.nanoseconds(totals[key] ?? 0)
+            totals[key] = TBStudyClock.seconds(previous + slice)
             changed[key] = totals[key]
-            sinceCheckpoint += elapsed
-            cursor = sliceEnd
-            if cursor == nextDay {
+            sinceCheckpointNS += slice
+            remaining -= slice
+            if slice == untilBoundary {
                 flush()
+                cursor = boundary
+                fraction = 0
             }
         }
-        if sinceCheckpoint >= Self.checkpointInterval {
+        if sinceCheckpointNS >= TBStudyClock.nanoseconds(Self.checkpointInterval) {
             defaults.set(changed, forKey: Self.checkpointKey)
-            sinceCheckpoint = 0
+            sinceCheckpointNS = 0
         }
     }
 
@@ -189,7 +161,7 @@ final class TBStudyLedger {
         defaults.set(totals, forKey: Self.defaultsKey)
         defaults.removeObject(forKey: Self.checkpointKey)
         changed.removeAll(keepingCapacity: true)
-        sinceCheckpoint = 0
+        sinceCheckpointNS = 0
     }
 
     /// Clears the local-day total. Other dates stay stored.
@@ -200,7 +172,7 @@ final class TBStudyLedger {
         changed.removeValue(forKey: key)
         defaults.set(totals, forKey: Self.defaultsKey)
         defaults.removeObject(forKey: Self.checkpointKey)
-        sinceCheckpoint = 0
+        sinceCheckpointNS = 0
     }
 
     /// Drops keys older than `retentionDays`, and any malformed keys.
@@ -284,4 +256,10 @@ final class TBStudyLedger {
         }
         return totals
     }
+}
+
+struct TBStudyDay: Identifiable {
+    let date: Date
+    let seconds: TimeInterval
+    var id: Date { date }
 }
