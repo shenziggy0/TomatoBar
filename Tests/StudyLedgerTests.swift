@@ -157,7 +157,8 @@ struct StudyLedgerTestMain {
         ledger.add(from: date(2026, 3, 7, 23, 59, 50), to: date(2026, 3, 9, 0, 0, 10))
         let days = ledger.week(ending: date(2026, 3, 9, 0, 1, 0))
         expect(days.map { calendar.component(.day, from: $0.date) } == [3, 4, 5, 6, 7, 8, 9], "七天按本地日历排列")
-        expect(days.map(\.seconds) == [0, 0, 0, 0, 10, 23 * 3600, 10], "夏令时跨日按实际秒数统计")
+        let expectedSeconds: [TimeInterval] = [0, 0, 0, 0, 10, 23 * 3600, 10]
+        expect(days.map(\.seconds) == expectedSeconds, "夏令时跨日按实际秒数统计")
     }
 
     private static func checkSleepAndMidnight() {
