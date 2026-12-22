@@ -37,7 +37,7 @@ jobs:
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
 
           if [ -z "$MARKETING_VERSION" ]; then
-            MARKETING_VERSION="3.8.0-zh"
+            MARKETING_VERSION="3.9.0-zh"
           fi
 
           build_app() {
