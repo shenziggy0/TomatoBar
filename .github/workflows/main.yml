@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout
@@ -110,6 +110,9 @@ jobs:
             find build/Build/Products -name '*.app' -type d || true
             exit 1
           fi
+          for arch in arm64 x86_64; do
+            lipo -archs "$APP/Contents/MacOS/TomatoBar" | grep -w "$arch"
+          done
           for notice in LICENSE THIRD_PARTY_NOTICES.txt; do
             cmp "$notice" "$APP/Contents/Resources/$notice"
           done
